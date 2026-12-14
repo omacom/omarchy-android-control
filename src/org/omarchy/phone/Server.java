@@ -480,7 +480,11 @@ public final class Server {
 
   // KEYCODE_WAKEUP does nothing to a phone that is awake, so taps never land on a dark screen.
   private void wake() {
-    sendKey(KeyEvent.KEYCODE_WAKEUP, 0, true);
+    try {
+      sendKey(KeyEvent.KEYCODE_WAKEUP, 0, true);
+    } catch (IllegalStateException e) {
+      // An awake phone may decline it, and the input that follows says for itself whether it landed.
+    }
   }
 
   private JSONObject tap(JSONObject request) throws Exception {
@@ -490,12 +494,12 @@ public final class Server {
     float y = (float) request.getDouble("y");
     long hold = request.optLong("hold", 0);
     long down = SystemClock.uptimeMillis();
-    touch(down, down, MotionEvent.ACTION_DOWN, x, y);
+    boolean taken = touch(down, down, MotionEvent.ACTION_DOWN, x, y);
     if (hold > 0) {
       SystemClock.sleep(hold);
     }
-    touch(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y);
-    return new JSONObject();
+    taken &= touch(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y);
+    return refusedTouch(taken);
   }
 
   private JSONObject swipe(JSONObject request) throws Exception {
@@ -507,22 +511,32 @@ public final class Server {
     float y2 = (float) request.getDouble("y2");
     long duration = Math.max(request.optLong("ms", 300), 10);
     long down = SystemClock.uptimeMillis();
-    touch(down, down, MotionEvent.ACTION_DOWN, x1, y1);
+    boolean taken = touch(down, down, MotionEvent.ACTION_DOWN, x1, y1);
     for (long t = 8; t < duration; t += 8) {
       float f = (float) t / duration;
-      touch(down, down + t, MotionEvent.ACTION_MOVE, x1 + (x2 - x1) * f, y1 + (y2 - y1) * f);
+      taken &= touch(down, down + t, MotionEvent.ACTION_MOVE, x1 + (x2 - x1) * f, y1 + (y2 - y1) * f);
       SystemClock.sleep(8);
     }
-    touch(down, down + duration, MotionEvent.ACTION_MOVE, x2, y2);
-    touch(down, down + duration, MotionEvent.ACTION_UP, x2, y2);
-    return new JSONObject();
+    taken &= touch(down, down + duration, MotionEvent.ACTION_MOVE, x2, y2);
+    taken &= touch(down, down + duration, MotionEvent.ACTION_UP, x2, y2);
+    return refusedTouch(taken);
   }
 
-  private void touch(long down, long time, int action, float x, float y) {
+  private boolean touch(long down, long time, int action, float x, float y) {
     MotionEvent event = MotionEvent.obtain(down, time, action, x, y, 0);
     event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-    automation.injectInputEvent(event, true);
+    boolean taken = automation.injectInputEvent(event, true);
     event.recycle();
+    return taken;
+  }
+
+  // A gesture is always sent whole, so a refused part never leaves a finger down. A refusal can
+  // also be a wait that ran out with the event still on its way, so it may have landed regardless.
+  private static JSONObject refusedTouch(boolean taken) {
+    if (!taken) {
+      throw new IllegalStateException("Android may not have taken all of the touch. Check the screen before repeating it.");
+    }
+    return new JSONObject();
   }
 
   // Keys go asynchronously: waiting on Home or Back means waiting out the transition it starts.
@@ -551,9 +565,14 @@ public final class Server {
 
   private void sendKey(int code, int meta, boolean sync) {
     long now = SystemClock.uptimeMillis();
+    boolean taken = true;
+    // Down and up both go, whatever Android says of the first, so no key is left held.
     for (int action : new int[] {KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
       KeyEvent event = new KeyEvent(now, now, action, code, 0, meta, KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD);
-      automation.injectInputEvent(event, sync);
+      taken &= automation.injectInputEvent(event, sync);
+    }
+    if (!taken) {
+      throw new IllegalStateException("Android may not have taken the key. Check the screen before pressing it again.");
     }
   }
 
@@ -600,8 +619,12 @@ public final class Server {
     if (events == null) {
       throw new IllegalStateException("The field would not take the text, and a keyboard cannot type it");
     }
+    boolean taken = true;
     for (KeyEvent event : events) {
-      automation.injectInputEvent(event, true);
+      taken &= automation.injectInputEvent(event, true);
+    }
+    if (!taken) {
+      throw new IllegalStateException("Android may not have taken all of the keys. Check the field before typing again.");
     }
     return new JSONObject().put("via", "keys");
   }
