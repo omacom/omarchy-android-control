@@ -462,7 +462,7 @@ public final class Server {
   // A field just filled is told apart by its text alone: an app can change its hint or description
   // once it holds text.
   private static boolean textIs(AccessibilityNodeInfo node, JSONObject request) throws Exception {
-    return !request.has("textIs") || request.getString("textIs").equals(str(node.getText()));
+    return !request.has("textIs") || request.getString("textIs").equals(node.isPassword() ? "" : str(node.getText()));
   }
 
   // Focus moves a moment after it is asked for.
